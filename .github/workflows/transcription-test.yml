@@ -9,8 +9,9 @@ permissions:
 jobs:
   transcribe-fixture:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -18,7 +19,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y espeak-ng ffmpeg
-          python -m pip install --disable-pip-version-check faster-whisper
+          python -m pip install --disable-pip-version-check faster-whisper playwright
+          python -m playwright install --with-deps chromium
       - name: Create original Indonesian speech fixture
         run: |
           mkdir -p out
@@ -35,7 +37,7 @@ jobs:
           p = pathlib.Path("out")
           with wave.open(str(p / "fixture.wav")) as f:
               duration = f.getnframes() / f.getframerate()
-          model = WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
+          model = WhisperModel("base", device="cpu", compute_type="int8", cpu_threads=2)
           pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(p / "fixture.wav"), "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"])
           samples = np.frombuffer(pcm, dtype="<f4").copy()
           segments, info = model.transcribe(samples, language="id", word_timestamps=True, beam_size=5)
@@ -58,12 +60,19 @@ jobs:
               for j, y in enumerate(b, 1):
                   nxt.append(min(dp[j]+1, nxt[-1]+1, dp[j-1]+(x!=y)))
               dp = nxt
+          report["model"] = "base"
           report["reference_text"] = expected
           report["word_error_rate"] = dp[-1] / len(a)
           report["timestamp_accuracy"] = "Structural checks only; no independent acoustic alignment"
+          report["production_text_gate_pass"] = report["word_error_rate"] <= 0.15
           (p / "transcript.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
           print(f"Validated {len(rows)} timestamped words; WER={report['word_error_rate']:.3f}")
           PY
+      - name: Render reference-inspired subtitle layout test
+        run: |
+          python engine/subtitle_engine.py out/fixture.mp4 out/transcript.json out/subtitle-preview.mp4 --width 360 --height 640 --fps 30 --styles '{"0":"mixed","1":"hero","2":"documentary","3":"yellow","4":"red","5":"plain"}'
+          ffmpeg -v error -i out/subtitle-preview.mp4 -f null -
+          ffprobe -v error -show_format -show_streams -of json out/subtitle-preview.mp4 > out/subtitle-probe.json
       - name: Upload test fixture and transcript
         if: always()
         uses: actions/upload-artifact@v6
