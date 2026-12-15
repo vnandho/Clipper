@@ -29,8 +29,8 @@ window.draw=(cue,t,w,h)=>{
  const idx=cue.lines.length===1&&cue.style!=='documentary'?1:i;
  const d=document.createElement('div');d.className='line';
  Object.assign(d.style,{fontFamily:m.fonts[idx],fontSize:m.sizes[idx]+'px',fontWeight:m.weights[idx],fontStyle:m.italics[idx]?'italic':'normal',color:m.colors[idx],letterSpacing:idx===1?'-2px':'-0.6px',margin:m.align==='left'?'0 auto 0 0':'0 auto'});
- if(cue.style==='red'&&idx===1){d.style.background='#c81226';d.style.padding='1px 14px';d.style.textShadow='none'}
- if(cue.style==='documentary'){d.style.background='#080808';d.style.padding='3px 10px'}
+ if(cue.style==='red'){d.style.textTransform='uppercase';if(idx===1){d.dataset.block='red';d.style.padding='1px 14px';d.style.textShadow='none'}}
+ if(cue.style==='documentary'){d.dataset.block='black';d.style.padding='3px 10px'}
  line.forEach((word,j)=>{const s=document.createElement('span');s.className='word';s.textContent=(j?' ':'')+word.text;s.dataset.start=word.start;d.appendChild(s)});
  el.appendChild(d);
  let size=m.sizes[idx];while(d.scrollWidth>950&&size>14){size-=2;d.style.fontSize=size+'px'}
@@ -40,6 +40,7 @@ window.draw=(cue,t,w,h)=>{
  let p=Math.max(0,Math.min(1,(t-Number(s.dataset.start))/.16));
  let e=1-Math.pow(1-p,3);s.style.opacity=e;s.style.filter='blur('+((cue.style==='yellow'?3:.7)*(1-e))+'px)';
  });
+ [...el.children].forEach(d=>{if(d.dataset.block){const a=Number(d.querySelector('.word').style.opacity);d.style.background=d.dataset.block==='red'?'rgba(200,18,38,'+a+')':'rgba(8,8,8,'+a+')'}});
  const stageRect=stage.getBoundingClientRect();const r=[...el.children].map(x=>x.getBoundingClientRect());
  return {lines:r.length,overflow:r.some(x=>x.left<stageRect.left-1||x.right>stageRect.right+1||x.bottom>stageRect.bottom*.82)};
 };
