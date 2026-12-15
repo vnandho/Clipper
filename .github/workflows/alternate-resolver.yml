@@ -1,0 +1,37 @@
+name: Clipper alternate resolver compatibility
+on:
+  push:
+    paths:
+      - '.github/workflows/alternate-resolver.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install pinned Rust Python binding
+        run: |
+          printf '%s\n' 'ytdown-py==0.7.0 --hash=sha256:6d76b6cc9a622273aa872b4ef7d1ad2ada6f12cfdcaee9717f488c3babb7ef93' > "$RUNNER_TEMP/resolver.txt"
+          python -m pip install --only-binary=:all: --require-hashes --no-deps -r "$RUNNER_TEMP/resolver.txt"
+      - name: Check public video metadata only
+        run: |
+          python - <<'PY'
+          import json
+          from ytdown import Ytdown, VideoInfo
+          try:
+              info = Ytdown().resolve("https://youtu.be/sYyeRN_lHZE")
+          except Exception as exc:
+              print("Resolver failed:", type(exc).__name__, str(exc)[:500])
+              raise SystemExit(1)
+          if not isinstance(info, VideoInfo):
+              raise SystemExit("Expected single video")
+          print(json.dumps({"id":info.id,"title":info.title,"duration":info.duration,"formats_count":len(info.formats)},ensure_ascii=False))
+          if not info.formats:
+              raise SystemExit("No stream formats reported")
+          print("Metadata resolution successful. No media downloaded or published.")
+          PY
