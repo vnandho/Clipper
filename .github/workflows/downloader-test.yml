@@ -1,0 +1,41 @@
+name: Clipper downloader smoke test
+
+on:
+  push:
+    paths:
+      - '.github/workflows/downloader-test.yml'
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: Public YouTube URL for metadata-only compatibility test
+        required: true
+        default: https://youtu.be/sYyeRN_lHZE
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  downloader-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      VIDEO_URL: ${{ inputs.video_url || 'https://youtu.be/sYyeRN_lHZE' }}
+    steps:
+      - name: Check runtime
+        run: |
+          python3 --version
+          node --version
+          ffmpeg -version | head -n 1
+      - name: Install open-source downloader
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clipper-venv"
+          "$RUNNER_TEMP/clipper-venv/bin/python" -m pip install --disable-pip-version-check 'yt-dlp[default]'
+          echo "$RUNNER_TEMP/clipper-venv/bin" >> "$GITHUB_PATH"
+      - name: Check downloader version and network
+        run: |
+          python -m yt_dlp --version
+          python -c "import socket; print(socket.getaddrinfo('www.youtube.com', 443)[0][4][0])"
+      - name: Test metadata and stream discovery without download
+        run: |
+          python -m yt_dlp --ignore-config --no-playlist --simulate --js-runtimes node --socket-timeout 15 --retries 1 --extractor-retries 1 --print 'title=%(title)s' --print 'duration=%(duration)s' --print 'format=%(format_id)s' -- "$VIDEO_URL"
