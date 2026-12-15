@@ -18,7 +18,7 @@ permissions:
 jobs:
   downloader-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     env:
       VIDEO_URL: ${{ inputs.video_url || 'https://youtu.be/sYyeRN_lHZE' }}
     steps:
@@ -26,7 +26,24 @@ jobs:
         run: |
           python3 --version
           node --version
-          ffmpeg -version | head -n 1
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | sed -n '1p'
+          ffprobe -version | sed -n '1p'
+      - name: Render synthetic transfer test
+        run: |
+          mkdir -p out
+          ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc2=size=360x640:rate=30" -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 2 -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart out/transfer-test.mp4
+          ffprobe -v error -show_format -show_streams -of json out/transfer-test.mp4 > out/probe.json
+          sha256sum out/transfer-test.mp4 > out/sha256.txt
+      - name: Upload synthetic transfer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: clipper-transfer-test
+          path: out/
+          retention-days: 1
       - name: Install open-source downloader
         run: |
           python3 -m venv "$RUNNER_TEMP/clipper-venv"
