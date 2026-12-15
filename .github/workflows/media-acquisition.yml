@@ -1,0 +1,100 @@
+name: Clipper media acquisition test
+on:
+  push:
+    paths:
+      - '.github/workflows/media-acquisition.yml'
+  workflow_dispatch:
+    inputs:
+      media_url:
+        description: HTTPS direct downloadable video URL (publicly redistributable only)
+        required: true
+        default: https://mdn.github.io/shared-assets/videos/flower.mp4
+        type: string
+      rights_confirmed:
+        description: Confirm downloading, editing and public redistribution are authorized
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      MEDIA_URL: ${{ inputs.media_url || 'https://mdn.github.io/shared-assets/videos/flower.mp4' }}
+      RIGHTS_CONFIRMED: ${{ github.event_name == 'push' || inputs.rights_confirmed }}
+    steps:
+      - name: Install media tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+      - name: Acquire authorized direct media
+        run: |
+          mkdir -p out
+          python3 - <<'PY'
+          import urllib.request, urllib.parse, urllib.error, socket, ipaddress, os, pathlib, json, hashlib
+          limit = 128 * 1024 * 1024
+          if os.environ["RIGHTS_CONFIRMED"].lower() != "true":
+              raise SystemExit("Permission to download, edit and publicly redistribute must be confirmed")
+          def validate(url):
+              p = urllib.parse.urlsplit(url)
+              if p.scheme != "https" or not p.hostname or p.username or p.password or p.port not in (None, 443):
+                  raise ValueError("Only public HTTPS media URLs are supported")
+              host = p.hostname.lower()
+              if host == "youtu.be" or host == "youtube.com" or host.endswith(".youtube.com"):
+                  raise ValueError("YouTube watch URL is not a direct downloadable file; no automatic fallback to an unverified service")
+              for addr in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
+                  if not ipaddress.ip_address(addr[4][0]).is_global:
+                      raise ValueError("Non-public network address rejected")
+              return p
+          class Redirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  validate(newurl)
+                  return super().redirect_request(req, fp, code, msg, headers, newurl)
+          url = os.environ["MEDIA_URL"]
+          validate(url)
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), Redirect())
+          req = urllib.request.Request(url, headers={"User-Agent":"Clipper-Media-Compatibility-Test/1.0", "Accept":"video/*, application/octet-stream"})
+          part = pathlib.Path("out/source.part")
+          total = 0
+          h = hashlib.sha256()
+          try:
+              with opener.open(req, timeout=30) as r:
+                  validate(r.geturl())
+                  ct = r.headers.get_content_type()
+                  if not (ct.startswith("video/") or ct == "application/octet-stream"):
+                      raise ValueError("Expected a video file; received " + ct)
+                  size = r.headers.get("Content-Length")
+                  if size and int(size) > limit:
+                      raise ValueError("Media exceeds 128 MiB test limit")
+                  with part.open("wb") as f:
+                      while chunk := r.read(1024 * 256):
+                          total += len(chunk)
+                          if total > limit: raise ValueError("Media exceeds 128 MiB test limit")
+                          f.write(chunk)
+                          h.update(chunk)
+              if total == 0: raise ValueError("Empty response")
+              part.rename("out/source.media")
+              pathlib.Path("out/acquisition.json").write_text(json.dumps({"provider":"direct_https","source_host":urllib.parse.urlsplit(url).hostname,"bytes":total,"sha256":h.hexdigest(),"rights_confirmed":True},indent=2))
+              print("Direct media acquired:", total, "bytes")
+          finally:
+              part.unlink(missing_ok=True)
+          PY
+      - name: Validate and normalize video
+        run: |
+          ffprobe -v error -show_format -show_streams -of json out/source.media > out/source-probe.json
+          ffmpeg -nostdin -v error -i out/source.media -map 0:v:0 -map '0:a?' -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart out/source.mp4
+          ffmpeg -v error -i out/source.mp4 -f null -
+          ffprobe -v error -show_format -show_streams -of json out/source.mp4 > out/output-probe.json
+          sha256sum out/source.mp4 > out/sha256.txt
+      - name: Transfer validated media
+        uses: actions/upload-artifact@v6
+        with:
+          name: clipper-media-acquisition
+          path: |
+            out/source.mp4
+            out/*json
+            out/sha256.txt
+          if-no-files-found: error
+          retention-days: 1
