@@ -1,0 +1,57 @@
+name: Clipper transcription smoke test
+on:
+  push:
+    paths:
+      - '.github/workflows/transcription-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  transcribe-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install CPU-only transcription dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y espeak-ng ffmpeg
+          python -m pip install --disable-pip-version-check faster-whisper
+      - name: Create original Indonesian speech fixture
+        run: |
+          mkdir -p out
+          espeak-ng -v id -s 145 -w out/fixture.wav "Ini adalah pengujian subtitle otomatis. Video contoh ini menggunakan suara sintetis untuk menguji ketepatan waktu setiap kata."
+          ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=black:s=360x640:r=30 -i out/fixture.wav -c:v libx264 -c:a aac -shortest -pix_fmt yuv420p -movflags +faststart out/fixture.mp4
+      - name: Transcribe fixture with word timestamps and validate
+        env:
+          HF_HUB_DISABLE_TELEMETRY: '1'
+        run: |
+          python - <<'PY'
+          import json, math, pathlib, wave
+          from faster_whisper import WhisperModel
+          p = pathlib.Path("out")
+          with wave.open(str(p / "fixture.wav")) as f:
+              duration = f.getnframes() / f.getframerate()
+          model = WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
+          segments, info = model.transcribe(str(p / "fixture.wav"), language="id", word_timestamps=True, beam_size=3)
+          rows = []
+          for seg in segments:
+              for w in seg.words or []:
+                  rows.append({"start": w.start, "end": w.end, "text": w.word.strip(), "confidence": w.probability})
+          report = {"schema_version": 1, "source": "synthetic Indonesian speech, not BYON", "language": info.language, "duration_seconds": duration, "words": rows}
+          (p / "transcript.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+          assert rows, "No words transcribed"
+          assert all(math.isfinite(w["start"]) and math.isfinite(w["end"]) and 0 <= w["start"] <= w["end"] <= duration + 0.5 and w["text"] for w in rows), "Invalid word timestamp"
+          assert all(a["start"] <= b["start"] for a,b in zip(rows, rows[1:])), "Non-monotonic timestamp"
+          print(f"Validated {len(rows)} timestamped words; accuracy not yet assessed")
+          PY
+      - name: Upload test fixture and transcript
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: clipper-transcription-test
+          path: out/
+          if-no-files-found: warn
+          retention-days: 1
