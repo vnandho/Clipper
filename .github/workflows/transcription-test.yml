@@ -29,13 +29,16 @@ jobs:
           HF_HUB_DISABLE_TELEMETRY: '1'
         run: |
           python - <<'PY'
-          import json, math, pathlib, wave
+          import json, math, pathlib, wave, subprocess, re
+          import numpy as np
           from faster_whisper import WhisperModel
           p = pathlib.Path("out")
           with wave.open(str(p / "fixture.wav")) as f:
               duration = f.getnframes() / f.getframerate()
           model = WhisperModel("tiny", device="cpu", compute_type="int8", cpu_threads=2)
-          segments, info = model.transcribe(str(p / "fixture.wav"), language="id", word_timestamps=True, beam_size=3)
+          pcm = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(p / "fixture.wav"), "-f", "f32le", "-ac", "1", "-ar", "16000", "pipe:1"])
+          samples = np.frombuffer(pcm, dtype="<f4").copy()
+          segments, info = model.transcribe(samples, language="id", word_timestamps=True, beam_size=5)
           rows = []
           for seg in segments:
               for w in seg.words or []:
@@ -45,7 +48,21 @@ jobs:
           assert rows, "No words transcribed"
           assert all(math.isfinite(w["start"]) and math.isfinite(w["end"]) and 0 <= w["start"] <= w["end"] <= duration + 0.5 and w["text"] for w in rows), "Invalid word timestamp"
           assert all(a["start"] <= b["start"] for a,b in zip(rows, rows[1:])), "Non-monotonic timestamp"
-          print(f"Validated {len(rows)} timestamped words; accuracy not yet assessed")
+          expected = "Ini adalah pengujian subtitle otomatis. Video contoh ini menggunakan suara sintetis untuk menguji ketepatan waktu setiap kata."
+          normalize = lambda s: re.findall(r"\w+", s.lower())
+          a = normalize(expected)
+          b = normalize(" ".join(w["text"] for w in rows))
+          dp = list(range(len(b)+1))
+          for i, x in enumerate(a, 1):
+              nxt = [i]
+              for j, y in enumerate(b, 1):
+                  nxt.append(min(dp[j]+1, nxt[-1]+1, dp[j-1]+(x!=y)))
+              dp = nxt
+          report["reference_text"] = expected
+          report["word_error_rate"] = dp[-1] / len(a)
+          report["timestamp_accuracy"] = "Structural checks only; no independent acoustic alignment"
+          (p / "transcript.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(f"Validated {len(rows)} timestamped words; WER={report['word_error_rate']:.3f}")
           PY
       - name: Upload test fixture and transcript
         if: always()
