@@ -1,0 +1,41 @@
+name: Clipper offline ASR build
+on:
+  push:
+    paths: ['.github/workflows/offline-asr.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - name: Build portable CPU whisper-cli
+        run: |
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper
+          cmake -S /tmp/whisper -B /tmp/whisper/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=ON
+          cmake --build /tmp/whisper/build --target whisper-cli -j 4
+          mkdir -p out
+          cp /tmp/whisper/build/bin/whisper-cli out/
+          cp /tmp/whisper/LICENSE out/whisper-license.txt
+          out/whisper-cli --help > out/help.txt 2>&1 || true
+          sha256sum out/whisper-cli
+      - name: Publish executable for offline compatibility test
+        uses: actions/upload-artifact@v6
+        with:
+          name: whisper-cli-cpu
+          path: out/
+          retention-days: 1
+      - name: Fetch official multilingual model and split build fixture
+        run: |
+          mkdir -p model
+          curl --fail --location --retry 2 --max-time 120 -o /tmp/ggml-small-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin
+          sha256sum /tmp/ggml-small-q5_1.bin | tee model/model.sha256
+          split -b 24M -d -a 2 /tmp/ggml-small-q5_1.bin model/ggml-small-q5_1.part-
+      - name: Publish model bundle for offline compatibility test
+        uses: actions/upload-artifact@v6
+        with:
+          name: whisper-small-q5_1-model
+          path: model/
+          compression-level: 0
+          retention-days: 1
